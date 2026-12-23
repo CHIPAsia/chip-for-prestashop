@@ -131,8 +131,13 @@ class ChipApi
             }
         }
 
-        if ($response === false || $response === '') {
+        if ($response === false || $status < 200 || $status >= 300) {
             PrestaShopLogger::addLog('CHIP: API request failed for ' . $path . ' (status ' . $status . ')', 3, null, 'ChipApi', null, true);
+
+            return false;
+        }
+        if ($response === '') {
+            PrestaShopLogger::addLog('CHIP: API returned an empty response for ' . $path . ' (status ' . $status . ')', 3, null, 'ChipApi', null, true);
 
             return false;
         }
@@ -281,7 +286,7 @@ class ChipApi
     public function getPublicKey(): string|false
     {
         $cached = Configuration::get('CHIP_PUBLIC_KEY');
-        if (!empty($cached)) {
+        if (!empty($cached) && openssl_pkey_get_public((string) $cached) !== false) {
             return (string) $cached;
         }
 
@@ -308,6 +313,11 @@ class ChipApi
 
         // Normalize escaped newlines (mirrors the WooCommerce get_public_key behavior)
         $key = str_replace(['\r\n', '\n'], ["\r\n", "\n"], $key);
+        if (openssl_pkey_get_public($key) === false) {
+            PrestaShopLogger::addLog('CHIP: Fetched public key is not a valid PEM key', 3, null, 'ChipApi', null, true);
+
+            return false;
+        }
         Configuration::updateValue('CHIP_PUBLIC_KEY', $key);
 
         return $key;
@@ -326,7 +336,7 @@ class ChipApi
             return false;
         }
 
-        $decoded = base64_decode($signature);
+        $decoded = base64_decode($signature, true);
         if ($decoded === false || $decoded === '') {
             return false;
         }
