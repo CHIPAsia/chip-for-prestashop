@@ -385,8 +385,16 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
 
             $current_customer = (int) $this->context->customer->id;
             if (!$this->context->customer->isLogged(true) || $current_customer <= 0 || $current_customer !== $order_owner || $secure_key === '') {
+                $reason = 'requester is not the logged-in order customer';
+                if (!$this->context->customer->isLogged(true)) {
+                    $reason = 'requester is not logged in';
+                } elseif ($current_customer <= 0 || $current_customer !== $order_owner) {
+                    $reason = 'requester is not the order customer';
+                } elseif ($secure_key === '') {
+                    $reason = 'order secure_key unavailable';
+                }
                 PrestaShopLogger::addLog(
-                    'CHIP: order-confirmation redirect skipped for cart ' . $id_cart . ' - requester is not the order customer',
+                    'CHIP: order-confirmation redirect skipped for cart ' . $id_cart . ' - ' . $reason,
                     1,
                     null,
                     'Cart',
