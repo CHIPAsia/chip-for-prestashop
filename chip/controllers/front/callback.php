@@ -82,6 +82,37 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
     }
 
     /**
+     * Acquire a MySQL advisory lock for the cart.
+     *
+     * @param int $id_cart Cart id.
+     * @return bool true when the lock was acquired
+     */
+    protected function acquireCartLock(int $id_cart): bool
+    {
+        $lock_name = 'chip_cart_' . $id_cart;
+        $result = Db::getInstance()->getValue(
+            "SELECT GET_LOCK('" . pSQL($lock_name) . "', 10)",
+            false
+        );
+
+        return (string) $result === '1';
+    }
+
+    /**
+     * Release the MySQL advisory lock for the cart.
+     *
+     * @param int $id_cart Cart id.
+     */
+    protected function releaseCartLock(int $id_cart): void
+    {
+        $lock_name = 'chip_cart_' . $id_cart;
+        Db::getInstance()->getValue(
+            "SELECT RELEASE_LOCK('" . pSQL($lock_name) . "')",
+            false
+        );
+    }
+
+    /**
      * Validate the order for a paid purchase (idempotent - never double validate).
      *
      * @return bool true when validated (or already validated)
@@ -92,17 +123,71 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
             return false;
         }
 
-        // Idempotency: an order for this cart already exists -> skip validateOrder.
-        $existing_id = (int) Order::getIdByCartId($id_cart);
-        if ($existing_id > 0) {
-            $existing_order = new Order($existing_id);
-            if (!Validate::isLoadedObject($existing_order) || $existing_order->module !== $this->module->name) {
-                PrestaShopLogger::addLog('CHIP: existing order ' . $existing_id . ' for cart ' . $id_cart . ' is not a CHIP order', 3, null, 'Cart', $id_cart, true);
+        if (!$this->acquireCartLock($id_cart)) {
+            PrestaShopLogger::addLog('CHIP: could not acquire lock for cart ' . $id_cart, 3, null, 'Cart', $id_cart, true);
+
+            return false;
+        }
+
+        try {
+            // Idempotency: an order for this cart already exists -> skip validateOrder.
+            $existing_id = (int) Order::getIdByCartId($id_cart);
+            if ($existing_id > 0) {
+                $existing_order = new Order($existing_id);
+                if (!Validate::isLoadedObject($existing_order) || $existing_order->module !== $this->module->name) {
+                    PrestaShopLogger::addLog('CHIP: existing order ' . $existing_id . ' for cart ' . $id_cart . ' is not a CHIP order', 3, null, 'Cart', $id_cart, true);
+
+                    return false;
+                }
+                PrestaShopLogger::addLog(
+                    'CHIP: order ' . $existing_id . ' already exists for cart ' . $id_cart . ' - skip validateOrder',
+                    1,
+                    null,
+                    'Cart',
+                    $id_cart,
+                    true
+                );
+
+                return true;
+            }
+
+            $cart = new Cart($id_cart);
+            if (!Validate::isLoadedObject($cart) || !(int) $cart->id_customer) {
+                PrestaShopLogger::addLog('CHIP: cannot load cart ' . $id_cart . ' for validation', 3, null, 'Cart', $id_cart, true);
 
                 return false;
             }
+
+            $customer = new Customer((int) $cart->id_customer);
+            $secure_key = Validate::isLoadedObject($customer) ? $customer->secure_key : false;
+
+            try {
+                $this->module->validateOrder(
+                    $id_cart,
+                    (int) Configuration::get('PS_OS_PAYMENT'),
+                    $total_paid,
+                    $this->module->displayName,
+                    null,
+                    ['transaction_id' => $purchase_id],
+                    null,
+                    false,
+                    $secure_key
+                );
+            } catch (Exception $e) {
+                PrestaShopLogger::addLog(
+                    'CHIP: validateOrder failed for cart ' . $id_cart . ': ' . $e->getMessage(),
+                    3,
+                    null,
+                    'Cart',
+                    $id_cart,
+                    true
+                );
+
+                return false;
+            }
+
             PrestaShopLogger::addLog(
-                'CHIP: order ' . $existing_id . ' already exists for cart ' . $id_cart . ' - skip validateOrder',
+                'CHIP: order validated for cart ' . $id_cart . ' (purchase ' . $purchase_id . ')',
                 1,
                 null,
                 'Cart',
@@ -111,53 +196,9 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
             );
 
             return true;
+        } finally {
+            $this->releaseCartLock($id_cart);
         }
-
-        $cart = new Cart($id_cart);
-        if (!Validate::isLoadedObject($cart) || !(int) $cart->id_customer) {
-            PrestaShopLogger::addLog('CHIP: cannot load cart ' . $id_cart . ' for validation', 3, null, 'Cart', $id_cart, true);
-
-            return false;
-        }
-
-        $customer = new Customer((int) $cart->id_customer);
-        $secure_key = Validate::isLoadedObject($customer) ? $customer->secure_key : false;
-
-        try {
-            $this->module->validateOrder(
-                $id_cart,
-                (int) Configuration::get('PS_OS_PAYMENT'),
-                $total_paid,
-                $this->module->displayName,
-                null,
-                ['transaction_id' => $purchase_id],
-                null,
-                false,
-                $secure_key
-            );
-        } catch (Exception $e) {
-            PrestaShopLogger::addLog(
-                'CHIP: validateOrder failed for cart ' . $id_cart . ': ' . $e->getMessage(),
-                3,
-                null,
-                'Cart',
-                $id_cart,
-                true
-            );
-
-            return false;
-        }
-
-        PrestaShopLogger::addLog(
-            'CHIP: order validated for cart ' . $id_cart . ' (purchase ' . $purchase_id . ')',
-            1,
-            null,
-            'Cart',
-            $id_cart,
-            true
-        );
-
-        return true;
     }
 
     /**
@@ -327,10 +368,12 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
 
             $id_order = (int) Order::getIdByCartId($id_cart);
             $secure_key = '';
+            $order_owner = 0;
             if ($id_order > 0) {
                 $order = new Order($id_order);
                 if (Validate::isLoadedObject($order)) {
-                    $secure_key = $order->secure_key;
+                    $secure_key = (string) $order->secure_key;
+                    $order_owner = (int) $order->id_customer;
                 }
             }
 
@@ -339,6 +382,29 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
             unset($this->context->cookie->chip_purchase_cart);
             unset($this->context->cookie->chip_purchase_total);
             $this->context->cookie->write();
+
+            $current_customer = (int) $this->context->customer->id;
+            if (!$this->context->customer->isLogged(true) || $current_customer <= 0 || $current_customer !== $order_owner || $secure_key === '') {
+                $reason = 'requester is not the logged-in order customer';
+                if (!$this->context->customer->isLogged(true)) {
+                    $reason = 'requester is not logged in';
+                } elseif ($current_customer <= 0 || $current_customer !== $order_owner) {
+                    $reason = 'requester is not the order customer';
+                } elseif ($secure_key === '') {
+                    $reason = 'order secure_key unavailable';
+                }
+                PrestaShopLogger::addLog(
+                    'CHIP: order-confirmation redirect skipped for cart ' . $id_cart . ' - ' . $reason,
+                    1,
+                    null,
+                    'Cart',
+                    $id_cart,
+                    true
+                );
+                Tools::redirect($this->context->link->getPageLink('order', true));
+
+                return;
+            }
 
             Tools::redirect(
                 $this->context->link->getPageLink(

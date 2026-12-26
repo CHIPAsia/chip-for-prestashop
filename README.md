@@ -42,7 +42,7 @@ The module registers these hooks automatically:
 4. CHIP sends the webhook (`success_callback`) to `controllers/front/callback.php` and redirects the customer there via `success_redirect` / `failure_redirect` / `cancel_redirect`.
 5. `callback.php` verifies the `X-Signature` header with the cached public key (`GET /public_key/`), falling back to `GET /purchases/{id}/` when the header is missing or verification fails.
 6. When the status is `paid`, the order is created via `validateOrder` (idempotent — `Order::getIdByCartId` is checked first, so a cart is never double-validated) and the purchase id is stored as the order payment `transaction_id`.
-7. The customer is redirected to `order-confirmation` with `id_cart`, `id_module`, and the order `secure_key`.
+7. If the logged-in customer (including a guest-checkout customer in their own session) owns the order, the customer is redirected to `order-confirmation` with `id_cart`, `id_module`, and the order `secure_key`. Other requests, such as the server-to-server webhook, go to the generic order page without exposing the key.
 
 ### Purchase parameters (create payment)
 
@@ -83,7 +83,7 @@ Amounts are always integer **sen**. When a product's computed unit price is 0 (o
   ```
   with the customer's `secure_key` (9 positional args). The purchase id is passed via `$extra_vars['transaction_id']`, which `validateOrder` stores on the `order_payment` record.
 - **Reference check**: the purchase `reference` must equal the `id_cart` being validated; a mismatch is rejected and logged.
-- **Success**: redirect to `order-confirmation?id_cart=…&id_module=…&key=<secure_key>`.
+- **Success**: redirect to `order-confirmation?id_cart=…&id_module=…&key=<secure_key>` only when the requester is the logged-in customer (including a guest-checkout customer) who owns the order; otherwise redirect to the generic order page without the key.
 - **Failed/cancel**: redirect back to the order page with a session error message (`chip_payment_error`).
 - All events are logged with `PrestaShopLogger::addLog('CHIP: …')`.
 
