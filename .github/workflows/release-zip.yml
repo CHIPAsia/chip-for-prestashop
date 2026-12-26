@@ -1,0 +1,155 @@
+name: Create Release Zip
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing release tag to rebuild the zip for (for example v1.1.2)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-zip-${{ github.event.release.tag_name || inputs.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Lint and verify release zip
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      zip_name: ${{ steps.build.outputs.zip_name }}
+    steps:
+      - name: Validate release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid release tag: $TAG_NAME"
+            exit 1
+          fi
+          gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag_name }}
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@5f1304b0609e3fa262f44beac993bd4bafd5ce26 # v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Verify tag commit is on main
+        id: verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          fetch() {
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags "$@"
+          }
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            fetch --unshallow origin '+refs/heads/main:refs/remotes/origin/main'
+          else
+            fetch origin '+refs/heads/main:refs/remotes/origin/main'
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag commit $(git rev-parse HEAD) is not on main"
+            exit 1
+          fi
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Release asset built from $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lint PHP files
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find . -name '*.php' -print0)
+          for file in "${files[@]}"; do
+            php -l "$file"
+          done
+
+      - name: Build and verify clean module zip
+        id: build
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          ZIP_NAME="chip-for-prestashop-${TAG_NAME}.zip"
+          rm -rf dist "$ZIP_NAME"
+          mkdir -p dist
+          git archive --format=tar HEAD chip | tar -x -C dist
+          for required in chip/chip.php chip/config.xml chip/controllers/front/callback.php chip/controllers/admin/ChipRefundController.php chip/classes/ChipApi.php; do
+            test -f "dist/$required"
+          done
+          if [ -n "$(find dist/chip -type l -print)" ]; then
+            echo "::error::symlink in plugin package"
+            exit 1
+          fi
+          if [ -n "$(find dist/chip -name '.*' ! -path 'dist/chip/.htaccess' -print)" ]; then
+            echo "::error::unexpected hidden file in plugin package"
+            find dist/chip -name '.*' ! -path 'dist/chip/.htaccess' -print
+            exit 1
+          fi
+          ( cd dist && zip -qry "../${ZIP_NAME}" chip )
+          unzip -t "$ZIP_NAME"
+          unzip -l "$ZIP_NAME"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified release zip artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-zip
+          path: ${{ steps.build.outputs.zip_name }}
+          if-no-files-found: error
+
+  upload:
+    name: Upload release zip
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release zip
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: plugin-zip
+          path: artifact
+
+      - name: Verify downloaded artifact and tag provenance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+          BUILD_SHA: ${{ needs.build.outputs.sha }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          unzip -t "artifact/${ZIP_NAME}"
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG_NAME" --jq .sha)"
+          if [ "$tag_sha" != "$BUILD_SHA" ]; then
+            echo "::error::release tag $TAG_NAME points to $tag_sha, but the verified build was $BUILD_SHA"
+            exit 1
+          fi
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG_NAME" "artifact/${ZIP_NAME}" --clobber
