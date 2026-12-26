@@ -41,7 +41,7 @@ The module registers these hooks automatically:
 3. The purchase id is stored in the session cookie (`chip_payment_id`) and the customer is redirected to the CHIP checkout URL.
 4. CHIP sends the webhook (`success_callback`) to `controllers/front/callback.php` and redirects the customer there via `success_redirect` / `failure_redirect` / `cancel_redirect`.
 5. `callback.php` verifies the `X-Signature` header with the cached public key (`GET /public_key/`), falling back to `GET /purchases/{id}/` when the header is missing or verification fails.
-6. When the status is `paid`, the order is created via `validateOrder` (idempotent — `Order::getIdByCartId` is checked first, so a cart is never double-validated) and the purchase id is stored as the order payment `transaction_id`.
+6. When the status is `paid`, the order is created via `validateOrder` under a per-cart MySQL advisory lock (`GET_LOCK`/`RELEASE_LOCK`, idempotent — `Order::getIdByCartId` is checked first, so a cart is never double-validated) and the purchase id is stored as the order payment `transaction_id`.
 7. If the logged-in customer (including a guest-checkout customer in their own session) owns the order, the customer is redirected to `order-confirmation` with `id_cart`, `id_module`, and the order `secure_key`. Other requests, such as the server-to-server webhook, go to the generic order page without exposing the key.
 
 ### Purchase parameters (create payment)
@@ -50,7 +50,7 @@ Built in `ChipPaymentModuleFrontController::buildPurchaseParams()` following `CH
 
 ```
 success_callback / success_redirect / failure_redirect / cancel_redirect → module callback URL (id_cart)
-creator_agent: 'PrestaShop: 1.0.1'
+creator_agent: 'PrestaShop: 1.1.2'
 reference: (string) id_cart
 platform: 'prestashop'
 purchase: {

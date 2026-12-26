@@ -1,5 +1,14 @@
 == Changelog ==
 
+## [1.1.2] - 2026-12-26
+
+### Security
+- Serialize paid callback order validation with a per-cart MySQL advisory lock (`GET_LOCK`/`RELEASE_LOCK`, bypassing the PrestaShop SQL query cache) to prevent concurrent duplicate orders.
+- Only emit the order-confirmation `secure_key` redirect when the logged-in customer (including a guest-checkout session owner) owns the order; other requests go to the generic order page without the key.
+
+### Changed
+- README documents the receipt redirect ownership check and callback lock.
+
 ## [1.1.1] - 2026-12-23
 
 ### Security
