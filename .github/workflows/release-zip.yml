@@ -152,4 +152,4 @@ jobs:
           ZIP_NAME: ${{ needs.build.outputs.zip_name }}
         run: |
           set -euo pipefail
-          gh release upload "$TAG_NAME" "artifact/${ZIP_NAME}" --clobber
+          gh release upload "$TAG_NAME" "artifact/${ZIP_NAME}" --repo "$GITHUB_REPOSITORY" --clobber
