@@ -91,7 +91,8 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
     {
         $lock_name = 'chip_cart_' . $id_cart;
         $result = Db::getInstance()->getValue(
-            "SELECT GET_LOCK('" . pSQL($lock_name) . "', 10)"
+            "SELECT GET_LOCK('" . pSQL($lock_name) . "', 10)",
+            false
         );
 
         return (string) $result === '1';
@@ -106,7 +107,8 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
     {
         $lock_name = 'chip_cart_' . $id_cart;
         Db::getInstance()->getValue(
-            "SELECT RELEASE_LOCK('" . pSQL($lock_name) . "')"
+            "SELECT RELEASE_LOCK('" . pSQL($lock_name) . "')",
+            false
         );
     }
 
@@ -382,7 +384,7 @@ class ChipCallbackModuleFrontController extends ModuleFrontController
             $this->context->cookie->write();
 
             $current_customer = (int) $this->context->customer->id;
-            if (!$this->context->customer->isLogged() || $current_customer <= 0 || $current_customer !== $order_owner || $secure_key === '') {
+            if (!$this->context->customer->isLogged(true) || $current_customer <= 0 || $current_customer !== $order_owner || $secure_key === '') {
                 PrestaShopLogger::addLog(
                     'CHIP: order-confirmation redirect skipped for cart ' . $id_cart . ' - requester is not the order customer',
                     1,
